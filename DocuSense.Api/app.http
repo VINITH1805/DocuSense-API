@@ -1,0 +1,49 @@
+# For more info on HTTP files go to https://aka.ms/vs/httpfile
+
+@DocuSense_HostAddress = http://localhost:5260
+
+###
+POST {{DocuSense_HostAddress}}/api/search
+Content-Type: application/json
+
+{
+  "question": "Which port and protocol does the backup synchronization service use?",
+  "documentName": "Mainframe Network Configuration Manual.pdf",
+  "limit": 2
+}
+
+### Test 1 — the manual contains the answer
+POST {{DocuSense_HostAddress}}/api/ask
+Content-Type: application/json
+
+{
+  "question": "Which port and protocol does the backup synchronization service use?",
+  "documentName": "Mainframe Network Configuration Manual.pdf",
+  "limit": 2
+}
+
+### Test 2 — the manual does not specify a schedule
+POST {{DocuSense_HostAddress}}/api/ask
+Content-Type: application/json
+
+{
+  "question": "At what time of day does the Backup Sync Service run?",
+  "documentName": "Mainframe Network Configuration Manual.pdf",
+  "limit": 2
+}
+
+### Test 3 — the manual contains the answer
+POST {{DocuSense_HostAddress}}/api/ask
+Content-Type: application/json
+
+{
+  "question": "Which department published the manual?",
+  "documentName": "Mainframe Network Configuration Manual.pdf",
+  "limit": 2
+}
+
+### Test 4 - Get All Documents
+GET {{DocuSense_HostAddress}}/api/documents
+Accept: application/json
+
+###
