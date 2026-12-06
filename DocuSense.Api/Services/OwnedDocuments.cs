@@ -8,7 +8,7 @@ public sealed class OwnedDocuments(NpgsqlDataSource db)
     public async Task<bool> ContainsAsync(Guid documentId, string ownerId, CancellationToken ct)
     {
         await using var cmd = db.CreateCommand("""
-            SELECT EXISTS (SELECT FROM Documents WHERE DocumentId = @id AND OwnerId = @owner AND Status = 'Ready')
+            SELECT EXISTS (SELECT FROM Documents WHERE DocumentId = @id AND OwnerId = @owner AND Status = 'Ready' AND DeleteRequestedAt IS NULL)
             """);
         cmd.Parameters.AddWithValue("id", documentId);
         cmd.Parameters.AddWithValue("owner", ownerId);
@@ -41,7 +41,7 @@ public sealed class OwnedDocuments(NpgsqlDataSource db)
                c.Embedding <=> CAST(@vector AS vector) AS distance
         FROM DocumentChunks c
         JOIN Documents d ON d.DocumentId = c.DocumentId
-        WHERE d.DocumentId = @id AND d.OwnerId = @owner
+        WHERE d.DocumentId = @id AND d.OwnerId = @owner AND d.Status = 'Ready' AND d.DeleteRequestedAt IS NULL
         ORDER BY distance, c.ChunkIndex
         LIMIT @limit
         """;
