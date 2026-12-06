@@ -67,6 +67,11 @@ public static class WorkspaceAuth
         app.MapGet("/api/auth/login", () => Results.Challenge(
             new AuthenticationProperties { RedirectUri = home },
             new[] { GoogleDefaults.AuthenticationScheme })).AllowAnonymous();
+        app.MapGet("/api/auth/session", (ClaimsPrincipal user) =>
+        {
+            var authenticated = user.Identity?.IsAuthenticated == true;
+            return Results.Ok(new { authenticated, name = authenticated ? user.Identity?.Name : null });
+        }).AllowAnonymous();
         app.MapGet("/api/auth/me", (ClaimsPrincipal user) => Results.Ok(new
         {
             ownerId = user.OwnerId(), name = user.Identity?.Name
