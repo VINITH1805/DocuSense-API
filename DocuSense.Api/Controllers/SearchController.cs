@@ -5,11 +5,12 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace DocuSense.Api.Controllers;
 
+[Microsoft.AspNetCore.RateLimiting.EnableRateLimiting("expensive")]
 [ApiController]
 [Route("api/search")]
 public sealed class SearchController(
     DocumentSearchService search,
-    OwnedDocuments owned) : ControllerBase
+    UsageBudget budget, OwnedDocuments owned) : ControllerBase
 {
     [HttpPost]
     public async Task<ActionResult<List<SearchHit>>> Search(
@@ -23,6 +24,8 @@ public sealed class SearchController(
 
         if (!await owned.ContainsAsync(request.DocumentId, ownerId, cancellationToken))
             return NotFound();
+        if (!await budget.AllowQuestionAsync(ownerId, cancellationToken))
+            return StatusCode(429, "Daily question allowance reached (30 per UTC day).");
 
         var hits = await search.SearchAsync(
             request.Question.Trim(),
