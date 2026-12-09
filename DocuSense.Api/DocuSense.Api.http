@@ -1,6 +1,4 @@
-@DocuSense.Api_HostAddress = http://localhost:5260
+@host = http://localhost:5260
 
-GET {{DocuSense.Api_HostAddress}}/weatherforecast/
-Accept: application/json
-
-###
+### Public session status
+GET {{host}}/api/auth/session

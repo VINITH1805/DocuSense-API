@@ -7,10 +7,11 @@ using Npgsql;
 namespace DocuSense.Api.Controllers;
 
 [Authorize]
+[Microsoft.AspNetCore.RateLimiting.EnableRateLimiting("expensive")]
 [ApiController]
 [Route("api/documents/upload")]
 public sealed class DocumentUploadController(
-    NpgsqlDataSource db, PrivatePdfStorage storage, ILogger<DocumentUploadController> log) : ControllerBase
+    NpgsqlDataSource db, PrivatePdfStorage storage, IHostEnvironment env, IConfiguration config, ILogger<DocumentUploadController> log) : ControllerBase
 {
     private const int MaxPdfBytes = 5_000_000;
     // Allow ordinary multipart headers in addition to a file at the exact limit.
@@ -62,21 +63,43 @@ public sealed class DocumentUploadController(
         if (!header.AsSpan().SequenceEqual("%PDF-"u8))
             return BadRequest("Missing PDF signature.");
 
+        string digest;
+        await using (var original = file.OpenReadStream())
+            digest = Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(original, ct));
+        if (!env.IsDevelopment() && !(config.GetSection("Demo:ApprovedPdfSha256").Get<string[]>() ?? [])
+            .Contains(digest, StringComparer.OrdinalIgnoreCase))
+            return BadRequest("Public demo uploads must use an approved sample PDF.");
+
         var id = Guid.NewGuid();
         var key = $"{id:D}/original.pdf";
         var owner = User.OwnerId();
         try
         {
-            await using var insert = db.CreateCommand("""
-                INSERT INTO Documents(DocumentId, OwnerId, OriginalName, StorageKey, SizeBytes, Status)
-                VALUES (@id, @owner, @name, @key, @bytes, 'Uploading')
-                """);
-            insert.Parameters.AddWithValue("id", id);
-            insert.Parameters.AddWithValue("owner", owner);
-            insert.Parameters.AddWithValue("name", name);
-            insert.Parameters.AddWithValue("key", key);
-            insert.Parameters.AddWithValue("bytes", file.Length);
-            await insert.ExecuteNonQueryAsync(ct);
+            await using (var conn = await db.OpenConnectionAsync(ct))
+            await using (var tx = await conn.BeginTransactionAsync(ct))
+            {
+                await using var guard = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended(@owner, 0))", conn, tx);
+                guard.Parameters.AddWithValue("owner", owner);
+                await guard.ExecuteNonQueryAsync(ct);
+                await using var total = new NpgsqlCommand("SELECT COALESCE(sum(SizeBytes), 0)::bigint FROM Documents WHERE OwnerId = @owner", conn, tx);
+                total.Parameters.AddWithValue("owner", owner);
+                if ((long)(await total.ExecuteScalarAsync(ct))! + file.Length > 25000000 ||
+                    !await UsageBudget.ConsumeAsync(conn, tx, owner, "uploads", 5, ct))
+                    return StatusCode(429, "Upload allowance reached (5 per UTC day or 25 MB stored).");
+
+                await using var insert = new NpgsqlCommand("""
+                INSERT INTO Documents(DocumentId, OwnerId, OriginalName, StorageKey, SizeBytes, UploadSha256, Status)
+                VALUES (@id, @owner, @name, @key, @bytes, @digest, 'Uploading')
+                """, conn, tx);
+                insert.Parameters.AddWithValue("id", id);
+                insert.Parameters.AddWithValue("owner", owner);
+                insert.Parameters.AddWithValue("name", name);
+                insert.Parameters.AddWithValue("key", key);
+                insert.Parameters.AddWithValue("bytes", file.Length);
+                insert.Parameters.AddWithValue("digest", digest);
+                await insert.ExecuteNonQueryAsync(ct);
+                await tx.CommitAsync(ct);
+            }
 
             await using var pdf = file.OpenReadStream();
             await storage.StoreAsync(key, pdf, file.Length, ct);

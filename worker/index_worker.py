@@ -1,5 +1,8 @@
 """Index private PDF uploads in-place using their existing DocuSense document IDs."""
 import argparse
+import multiprocessing
+from recovery import reconcile
+from resilience import check_response, with_retry
 from contextlib import closing
 from dataclasses import dataclass
 from io import BytesIO
@@ -109,8 +112,7 @@ def download(http, config, job):
     data = BytesIO()
     with http.get(url, headers={"apikey": config["SUPABASE_SECRET_KEY"]},
                   stream=True, timeout=(10, 60), allow_redirects=False) as result:
-        if result.status_code != 200:
-            raise ContentError(f"Private storage returned HTTP {result.status_code}.")
+        check_response(result, "Private storage")
         for block in result.iter_content(65536):
             if data.tell() + len(block) > job.size:
                 raise ContentError("Stored PDF size differs from the upload record.")
@@ -126,8 +128,7 @@ def embed(http, key, text):
         "model": f"models/{MODEL}", "content": {"parts": [{"text": text}]},
         "taskType": "RETRIEVAL_DOCUMENT", "outputDimensionality": DIMENSIONS
     }, timeout=(10, 60), allow_redirects=False) as response:
-        if response.status_code != 200:
-            raise ContentError(f"Embedding service returned HTTP {response.status_code}.")
+        check_response(response, "Embedding service")
         values = response.json()["embedding"]["values"]
     if (not isinstance(values, list) or len(values) != DIMENSIONS or
             not all(type(x) in (int, float) and math.isfinite(x) for x in values)):
@@ -135,21 +136,18 @@ def embed(http, key, text):
     return "[" + ",".join(map(str, values)) + "]"
 
 
-def index_one(conn, http, config, wanted=None):
-    job = claim(conn, wanted)
-    if job is None:
-        return None
+def process_claim(conn, http, config, job):
     print(f"Indexing {job.document_id}", flush=True)
     stage = "storage download"
     try:
-        with download(http, config, job) as pdf:
+        with with_retry(download, http, config, job) as pdf:
             stage = "PDF text extraction"
             chunks = extract_chunks(pdf)
         rows = []
         stage = "passage embedding"
         for index, (first, last, text) in enumerate(chunks, start=1):
             renew(conn, job)
-            vector = embed(http, config["GEMINI_API_KEY"], text)
+            vector = with_retry(embed, http, config["GEMINI_API_KEY"], text)
             rows.append((job.document_id, job.name, first, last, index, text, vector))
             print(f"  Embedded {index}/{len(chunks)} (pages {first}-{last})", flush=True)
         stage = "database commit"
@@ -157,6 +155,8 @@ def index_one(conn, http, config, wanted=None):
     except ClaimLost:
         print("Claim changed; this worker stopped.")
         return False
+    except psycopg2.Error:
+        raise
     except Exception as error:
         # Do not store raw provider, PDF or database exceptions in user-visible metadata.
         reason = str(error) if isinstance(error, ContentError) else f"Indexing failed during {stage}."
@@ -166,6 +166,41 @@ def index_one(conn, http, config, wanted=None):
         return False
     print(f"Ready: {job.document_id} ({len(rows)} passages)", flush=True)
     return True
+
+
+def child_job(config, job):
+    try:
+        with closing(psycopg2.connect(config["NEON_CONNECTION_STRING"], connect_timeout=10)) as conn:
+            with requests.Session() as http:
+                success = process_claim(conn, http, config, job)
+    except psycopg2.Error as error:
+        print(f"Database unavailable during job {job.document_id}: {type(error).__name__}", flush=True)
+        sys.exit(2)  # Retain the claim for lease recovery.
+    sys.exit(0 if success else 1)
+
+
+def index_one(conn, http, config, wanted=None):
+    reconcile(conn, http, config, wanted)
+    job = claim(conn, wanted)
+    if job is None:
+        return None
+    process = multiprocessing.get_context("spawn").Process(target=child_job, args=(config, job))
+    process.start()
+    try:
+        process.join(300)
+        if process.is_alive():
+            process.kill()
+            process.join()
+            fail(conn, job, "Indexing exceeded the five-minute job limit.")
+            return False
+        if process.exitcode not in (0, 1, 2):
+            fail(conn, job, "Indexing process ended unexpectedly.")
+        return process.exitcode == 0
+    finally:
+        if process.is_alive():
+            process.kill()
+            process.join()
+        process.close()
 
 
 def settings():
@@ -188,6 +223,7 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--document-id", type=UUID, help="try one specified Processing upload, then exit")
     mode.add_argument("--watch", action="store_true", help="process pending uploads until Ctrl+C")
+    mode.add_argument("--drain", action="store_true", help="process eligible jobs and exit when idle")
     args = parser.parse_args()
     try:
         config = settings()
@@ -206,6 +242,10 @@ def main():
                 if not args.watch:
                     return 1
                 time.sleep(15)
+                continue
+            if args.drain:
+                if done is None:
+                    return 0
                 continue
             if not args.watch:
                 if done is None:
