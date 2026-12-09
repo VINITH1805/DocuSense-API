@@ -83,6 +83,22 @@ if (app.Configuration["Hosting:TrustedProxyIp"] is { Length: > 0 } proxyIp)
     app.UseForwardedHeaders(forwarding);
 }
 app.UseRouting();
+if (app.Environment.IsProduction())
+{
+    var publicUi = new Uri(app.Configuration["Workspace:UiHome"]!);
+
+    app.Use(async (context, next) =>
+    {
+        var path = context.Request.Path;
+        if (path == "/api/auth/login" || path == "/signin-google")
+        {
+            context.Request.Scheme = publicUi.Scheme;
+            context.Request.Host = HostString.FromUriComponent(publicUi);
+        }
+
+        await next();
+    });
+}
 app.UseWorkspaceAuth();
 app.UseRateLimiter();
 
