@@ -93,7 +93,9 @@ if (app.Environment.IsProduction())
         if (path == "/api/auth/login" || path == "/signin-google")
         {
             context.Request.Scheme = publicUi.Scheme;
-            context.Request.Host = HostString.FromUriComponent(publicUi);
+            context.Request.Host = publicUi.IsDefaultPort
+                ? new HostString(publicUi.Host)
+                : new HostString(publicUi.Host, publicUi.Port);
         }
 
         await next();
