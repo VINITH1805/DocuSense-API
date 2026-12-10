@@ -65,10 +65,25 @@ public sealed class DocumentUploadController(
 
         string digest;
         await using (var original = file.OpenReadStream())
-            digest = Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(original, ct));
-        if (!env.IsDevelopment() && !(config.GetSection("Demo:ApprovedPdfSha256").Get<string[]>() ?? [])
-            .Contains(digest, StringComparer.OrdinalIgnoreCase))
-            return BadRequest("Public demo uploads must use an approved sample PDF.");
+        {
+            var hash = await System.Security.Cryptography.SHA256.HashDataAsync(original, ct);
+            digest = Convert.ToHexString(hash);
+        }
+
+        var requireApprovedPdf = config.GetValue<bool>(
+            "Demo:RequireApprovedPdf",
+            defaultValue: !env.IsDevelopment());
+
+        if (requireApprovedPdf)
+        {
+            var approvedHashes = config.GetSection("Demo:ApprovedPdfSha256")
+                .Get<string[]>() ?? [];
+
+            if (!approvedHashes.Contains(digest, StringComparer.OrdinalIgnoreCase))
+            {
+                return BadRequest("Public demo uploads must use an approved sample PDF.");
+            }
+        }
 
         var id = Guid.NewGuid();
         var key = $"{id:D}/original.pdf";
