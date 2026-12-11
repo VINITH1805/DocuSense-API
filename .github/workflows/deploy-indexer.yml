@@ -1,0 +1,38 @@
+name: Deploy DocuSense indexer
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "worker/**"
+      - "scheduled_indexer.py"
+      - ".github/workflows/deploy-indexer.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-docusense-indexer
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install Modal CLI
+        run: python -m pip install modal
+
+      - name: Deploy scheduled indexer
+        env:
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+        run: python -m modal deploy scheduled_indexer.py
