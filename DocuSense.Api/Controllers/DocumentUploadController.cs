@@ -124,6 +124,7 @@ public sealed class DocumentUploadController(
                 id, ex.GetType().Name, (ex as HttpRequestException)?.StatusCode);
             return StatusCode(503, new { documentId = id, message = "Upload could not be confirmed." });
         }
+        await ModalIndexing.NotifyAsync(id, config, log);
         return Accepted(new { documentId = id, status = "Processing" });
     }
 }
