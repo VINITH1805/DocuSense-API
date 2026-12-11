@@ -90,22 +90,11 @@ public sealed class DocumentUploadController(
         var owner = User.OwnerId();
         try
         {
-            await using (var conn = await db.OpenConnectionAsync(ct))
-            await using (var tx = await conn.BeginTransactionAsync(ct))
-            {
-                await using var guard = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended(@owner, 0))", conn, tx);
-                guard.Parameters.AddWithValue("owner", owner);
-                await guard.ExecuteNonQueryAsync(ct);
-                await using var total = new NpgsqlCommand("SELECT COALESCE(sum(SizeBytes), 0)::bigint FROM Documents WHERE OwnerId = @owner", conn, tx);
-                total.Parameters.AddWithValue("owner", owner);
-                if ((long)(await total.ExecuteScalarAsync(ct))! + file.Length > 25000000 ||
-                    !await UsageBudget.ConsumeAsync(conn, tx, owner, "uploads", 5, ct))
-                    return StatusCode(429, "Upload allowance reached (5 per UTC day or 25 MB stored).");
-
-                await using var insert = new NpgsqlCommand("""
+            await using (var insert = db.CreateCommand("""
                 INSERT INTO Documents(DocumentId, OwnerId, OriginalName, StorageKey, SizeBytes, UploadSha256, Status)
                 VALUES (@id, @owner, @name, @key, @bytes, @digest, 'Uploading')
-                """, conn, tx);
+                """))
+            {
                 insert.Parameters.AddWithValue("id", id);
                 insert.Parameters.AddWithValue("owner", owner);
                 insert.Parameters.AddWithValue("name", name);
@@ -113,7 +102,6 @@ public sealed class DocumentUploadController(
                 insert.Parameters.AddWithValue("bytes", file.Length);
                 insert.Parameters.AddWithValue("digest", digest);
                 await insert.ExecuteNonQueryAsync(ct);
-                await tx.CommitAsync(ct);
             }
 
             await using var pdf = file.OpenReadStream();
