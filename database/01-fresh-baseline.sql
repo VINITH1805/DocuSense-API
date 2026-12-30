@@ -1,4 +1,4 @@
--- Empty database only. Apply 02, 03, 04 and 05 afterwards.
+-- Empty database only. Apply 02, 03, 04, 05 and 06 in order afterwards. See START_HERE.md.
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS vector;
 CREATE TABLE Documents (

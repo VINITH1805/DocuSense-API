@@ -1,4 +1,4 @@
--- Apply once, after Step 1, on the Neon branch used by the .NET API.
+-- Apply once after 02-private-originals.sql on the same database branch as the API.
 BEGIN;
 ALTER TABLE Documents
     ADD COLUMN IndexToken uuid,
